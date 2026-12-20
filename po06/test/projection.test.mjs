@@ -38,8 +38,9 @@ t('stateSchema.parse 接受合法状态、拒绝非法状态', () => {
     items: [], questions: [], artifactRefs: [], verificationRefs: [], lastCauseId: null,
   }
   eq(def.stateSchema.parse(good), good, 'must return the value')
+  eq(def.stateSchema.parse(def.init()), null, 'a session without intent must survive snapshot restore')
   const bad = [
-    null, undefined, 42, 'x', [], {},
+    undefined, 42, 'x', [], {},
     { ...good, schemaVersion: 999 },
     { ...good, sessionId: '' },
     { ...good, revision: -1 },

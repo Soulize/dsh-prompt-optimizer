@@ -45,9 +45,11 @@ test('auto 模式 await 优化，但把 downstream decision 原样交回', async
   let release
   const gate = new Promise(resolve => { release = resolve })
   let packet = ''
+  const modelSelection = { provider: 'new-provider', model: 'new-model' }
   const controller = createPreStepInterceptController({
     readPolicy: () => ({ injectPacket: true, permission: 'auto' }),
-    optimize: async () => {
+    optimize: async (input) => {
+      assert.deepEqual(input.modelSelection, modelSelection)
       await gate
       packet = 'PACK'
       return { ok: true, packet, chars: 4 }
@@ -57,7 +59,7 @@ test('auto 模式 await 优化，但把 downstream decision 原样交回', async
     terminalTtlMs: 10,
   })
   const decision = { kind: 'enter', messages: [user('hello')] }
-  const pending = controller.handle(payload(), async () => decision)
+  const pending = controller.handle({ ...payload(), modelSelection }, async () => decision)
   await waitFor(() => controller.state('s1').run?.phase === 'optimizing', 'optimizing')
   release()
   const result = await pending

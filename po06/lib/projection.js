@@ -51,7 +51,7 @@ export function looksLikeIntentState(v) {
  */
 const stateSchema = {
   parse: (v) => {
-    if (!looksLikeIntentState(v)) {
+    if (v !== null && !looksLikeIntentState(v)) {
       throw new Error('promptOptimizerIntent: persisted state failed validation')
     }
     return v

@@ -302,6 +302,7 @@ export function createPreStepInterceptController({
         turn: payload && payload.turn,
         step: payload && payload.step,
         agent: payload && payload.agent,
+        modelSelection: payload && payload.modelSelection,
       })).then(
         (value) => ({ ok: true, value }),
         (error) => ({ ok: false, error }),

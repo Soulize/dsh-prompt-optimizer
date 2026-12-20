@@ -453,14 +453,14 @@ export function registerPosixTool(ctx, report = {}, parametersSpec = POSIX_TOOL_
       //    这一步是事故的**检出器**：即使 ① 被删掉，坏 schema 也会在自检报告里留下
       //    objectRooted:false（挂 /po06/api/tools），而不是静默地把整个会话哑掉。
       try {
-        const readBack = typeof scope.tools.schemas === 'function' ? scope.tools.schemas() : null
+        const readBack = modelToolEntries(scope.tools)
         const row = Array.isArray(readBack) ? readBack.find((r) => r && r.name === 'posix') : null
         const wireType = row && row.parameters ? row.parameters.type : undefined
         step.schemaReadBack = {
           found: !!row,
           type: wireType === undefined ? null : wireType,
           objectRooted: wireType === 'object',
-          ...(row ? {} : { reason: Array.isArray(readBack) ? 'posix-not-in-table' : 'no-schemas-api' }),
+          ...(row ? {} : { reason: Array.isArray(readBack) ? 'posix-not-in-table' : 'no-tool-list-api' }),
         }
       } catch (e) {
         step.schemaReadBack = { found: false, type: null, objectRooted: false, reason: 'read-back-threw:' + String((e && e.message) || e) }
@@ -481,6 +481,7 @@ export function registerPosixTool(ctx, report = {}, parametersSpec = POSIX_TOOL_
       gotTools: !!tools,
       hasRegister: !!(tools && typeof tools.register === 'function'),
       hasSchemas: !!(tools && typeof tools.schemas === 'function'),
+      hasGetAll: typeof tools?.getAll === 'function',
       keys: tools ? Object.keys(tools).slice(0, 20) : null,
     }
     if (tools) doRegister({ tools }, 'direct')
@@ -517,13 +518,17 @@ let bashToolScope = null
 /** 装配时拿到的 host ctx：/settings 写盘后的差额同步要用它再取一次 tools 服务。 */
 let hostCtxForBashSync = null
 
+// rc.4 的 getAll(agent) 返回该 agent 的根注册表实际暴露给模型的工具。
+function modelToolEntries(tools, agent) {
+  if (typeof tools?.getAll === 'function') return tools.getAll(agent)
+  return typeof tools?.schemas === 'function' ? tools.schemas() : null
+}
+
 /** 宿主工具表里当前有没有这个工具（实测）。取不到返回 null ＝未知，不要把未知当成"没有"。 */
 function toolPresentInTable(tools, name) {
   try {
-    if (tools && typeof tools.schemas === 'function') {
-      const arr = tools.schemas()
-      if (Array.isArray(arr)) return arr.some((x) => x && x.name === name)
-    }
+    const entries = modelToolEntries(tools)
+    if (Array.isArray(entries)) return entries.some((entry) => entry?.name === name)
   } catch { /* 取不到就是未知 */ }
   return null
 }
@@ -562,7 +567,8 @@ export function syncBashTool(ctx) {
     : (hostCtx && typeof hostCtx.get === 'function' ? hostCtx.get('tools') : null)
   const present = toolPresentInTable(tools, 'bash')
   // 判据：**实测优先**；实测不可用（null）时才退回自有标志。
-  const on = present === null ? bashToolRegistered : present
+  // A PTC root exposes run_code only. Its filtered list cannot disprove our live registration.
+  const on = bashToolRegistered || present === true
   if (want === on) return { ok: true, on, changed: false, present, registered: bashToolRegistered }
   if (!want) {
     let disposed = false
@@ -1665,11 +1671,13 @@ class DshAdapter {
           this.contextDisposer = scope.systemPrompt.context({
             name: CONTEXT_NAME,
             order: CONTEXT_ORDER,
+            // Runtime packets contain user-authored text, not prompt templates.
+            interpolate: false,
             // 按会话渲染：装配 context 携带 agent，据此取该会话的意图包；取不到就是空（静默）
             text: (assemblyCtx) => {
               try {
                 const agent = assemblyCtx && assemblyCtx.agent
-                const session = agent && (agent.session || (typeof agent.getSession === 'function' ? agent.getSession() : null))
+                const session = assemblyCtx?.session || agent?.session || agent?.getSession?.()
                 const sid = session?.id !== undefined ? String(session.id) : agent && agent.id !== undefined ? String(agent.id) : ''
                 if (!sid) return ''
                 // ── 启用闸门（A10/A12）──────────────────────────────
@@ -2024,9 +2032,9 @@ export function apply(ctx, config) {
     try {
       preStepController = createPreStepInterceptController({
         optimize: (p) => {
-          // live Agent 自己的 route 比 request/header 更早、更准确，尤其是新会话第一条消息。
+          // pre-step 携带本步骤实际选用的模型，旧宿主回退到 agent 的初始配置。
           try {
-            const own = pickProviderModel(p && p.agent && p.agent.options)
+            const own = pickProviderModel(p?.modelSelection) || pickProviderModel(p?.agent?.options)
             if (own) observeModel(p.sessionId, own)
           } catch { /* ensureModelRoute 仍有完整兜底链 */ }
           return runInterceptInput(ctx, { ...p, trigger: 'pre-step' })
@@ -2127,15 +2135,9 @@ export function apply(ctx, config) {
            */
           listTools: async () => {
             const tools = ctx.get('tools')
-            if (!tools || typeof tools.schemas !== 'function') return []
-            // 尽量取"当前 agent 作用域"的工具表；拿不到就退回全局（对我们这个工具两者一致）。
-            let scope = tools
-            try {
-              const agents = ctx.get('agents')
-              const first = agents && typeof agents.list === 'function' ? (agents.list() || [])[0] : null
-              if (first && first.ctx && first.ctx.tools && typeof first.ctx.tools.schemas === 'function') scope = first.ctx.tools
-            } catch { /* 拿不到就用全局 */ }
-            const rows = scope.schemas()
+            let first
+            try { first = ctx.get('agents')?.list?.()?.[0] } catch { /* 旧宿主可能没有 agent 注册表 */ }
+            const rows = modelToolEntries(first?.ctx?.tools || tools, first)
             return (Array.isArray(rows) ? rows : []).map((r) => (r && r.name) || String(r))
           },
           // 注册现场（成没成/哪条路/失败原因/服务形状）——探针把它一起回出来
